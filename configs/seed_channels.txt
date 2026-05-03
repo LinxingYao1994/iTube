@@ -1,0 +1,18 @@
+# Seed channels — tech/programming category. Channel IDs (the "UC..." form),
+# not handles. Add more as needed. The hydration script walks each channel's
+# uploads playlist and pulls metadata for the most recent N videos per channel.
+#
+# To resolve a handle to a channel ID: visit the channel page, view source,
+# and grep for "channelId":"UC..."
+#
+# These are starter picks; replace with whatever you actually want to surface.
+UCsBjURrPoezykLs9EqgamOA  # Fireship
+UCUyeluBRhGPCW4rPe_UvBZQ  # ThePrimeagen
+UC8butISFwT-Wl7EV0hUK0BQ  # freeCodeCamp
+UCWv7vMbMWH4-V0ZXdmDpPBA  # Programming with Mosh
+UC0e3QhIYukixgh5VVpKHH9Q  # Code Bullet
+UCXuqSBlHAE6Xw-yeJA0Tunw  # Linus Tech Tips (broader tech)
+UCO01ytfzgXYy4glnPJfEeMw  # GOTO Conferences
+UCYO_jab_esuFRV4b17AJtAw  # 3Blue1Brown
+UCkw4JCwteGrDHIsyIIKo4tQ  # Welch Labs
+UCJbPGzawDH1njbqV-D5HqKw  # thenewboston

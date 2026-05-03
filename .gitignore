@@ -1,0 +1,29 @@
+# Model artifacts and training data — too large for git (use DVC / object storage)
+data/
+
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+*.egg-info/
+.eggs/
+dist/
+build/
+*.so
+.env
+.env.*
+*.env
+
+# Jupyter
+notebooks/.ipynb_checkpoints/
+.ipynb_checkpoints/
+
+# Node / frontend build
+services/frontend/node_modules/
+services/frontend/dist/
+
+# macOS
+.DS_Store
+
+# Postgres dumps
+*.sql

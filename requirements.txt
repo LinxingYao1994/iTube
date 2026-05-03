@@ -1,0 +1,21 @@
+# For host-side scripts (hydration, simulation) and model training.
+# Service containers have their own requirements.txt under each services/*/.
+
+# Database / cache / streaming
+psycopg2-binary==2.9.9
+redis==5.0.1
+kafka-python==2.0.2
+
+# Numerics + ML
+numpy==1.26.4
+torch==2.2.0
+faiss-cpu==1.7.4
+scikit-learn==1.4.0
+
+# YouTube ingestion
+requests==2.31.0
+
+# Dev / notebooks
+jupyter==1.0.0
+matplotlib==3.8.2
+pandas==2.2.0
