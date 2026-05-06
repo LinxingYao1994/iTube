@@ -46,6 +46,8 @@ class L1Request(BaseModel):
     last_watched: str = "<NONE>"
     candidates: list[dict]                 # [{video_id, position}]
     top_k: int = CFG.l1_k
+    ctr_5min: float = 0.0                  # real-time 5-min CTR from Redis
+    session_clicks: int = 0                # clicks in current 30-min session
 
 
 @app.post("/rank")
@@ -73,7 +75,7 @@ def rank(req: L1Request):
             float(c.get("position", 0)) / 10.0,
             float(np.log1p(v["view_count"] or 0) / 20.0),
             float(np.log1p(v["duration_sec"] or 600) / 10.0),
-            0.0,
+            float(req.ctr_5min),           # replaces 0.0 placeholder; >0 for active users
         ])
         valid_idxs.append(i)
 

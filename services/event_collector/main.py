@@ -54,6 +54,19 @@ def emit(topic: str, payload: dict):
 
 @app.post("/events/click")
 def click(e: ClickEvent):
+    # Push to Redis tier-1 immediately — retrieval for the *next* request will
+    # already see this video in the user's session history, biasing the query
+    # toward the topic they just showed interest in.
+    r = get_redis()
+    watch_key = f"user:{e.user_id}:recent_watches"
+    r.lpush(watch_key, e.video_id)
+    r.ltrim(watch_key, 0, 19)
+    r.expire(watch_key, 86400 * 30)
+    # Session click counter (30-min window) — consumed by feature aggregator
+    # and passed to L1/L2 as a dense feature.
+    sess_key = f"user:{e.user_id}:session_clicks"
+    r.incr(sess_key)
+    r.expire(sess_key, 1800)
     return emit(CFG.topic_clicks, e.model_dump())
 
 

@@ -2,57 +2,97 @@ import React, { useState, useRef, useEffect, useCallback } from 'react'
 import YouTube from 'react-youtube'
 
 const SERVING_URL = import.meta.env.VITE_SERVING_URL || 'http://localhost:8000'
-const EVENT_URL = import.meta.env.VITE_EVENT_URL || 'http://localhost:8010'
+const EVENT_URL   = import.meta.env.VITE_EVENT_URL   || 'http://localhost:8010'
+const PAGE_SIZE   = 20   // cards revealed per scroll step
+const FETCH_N     = 80   // total candidates fetched upfront (4 pages of buffer)
 
-function fmt(x, digits = 3) {
-  if (x === undefined || x === null) return '—'
-  if (typeof x !== 'number') return String(x)
-  return x.toFixed(digits)
+function fmt(x, d = 3) {
+  if (x == null) return '—'
+  return typeof x === 'number' ? x.toFixed(d) : String(x)
 }
-
-function fmtMs(x) {
-  return x === undefined ? '—' : `${x.toFixed(1)}ms`
+function fmtMs(x) { return x == null ? '—' : `${x.toFixed(0)}ms` }
+function fmtDuration(sec) {
+  if (!sec) return ''
+  const h = Math.floor(sec / 3600)
+  const m = Math.floor((sec % 3600) / 60)
+  const s = sec % 60
+  if (h > 0) return `${h}:${String(m).padStart(2,'0')}:${String(s).padStart(2,'0')}`
+  return `${m}:${String(s).padStart(2,'0')}`
 }
 
 export default function App() {
-  const [userId, setUserId] = useState('u_000042')
-  const [recs, setRecs] = useState(null)
-  const [loading, setLoading] = useState(false)
-  const [error, setError] = useState(null)
-  const [activeIdx, setActiveIdx] = useState(0)
-  const [eventLog, setEventLog] = useState([])
-  const playerRef = useRef(null)
-  const watchTimerRef = useRef(null)
-  const watchStateRef = useRef({ video_id: null, started_at: null, accumulated: 0 })
+  const [inputId,      setInputId]      = useState('u_000042')
+  const [userId,       setUserId]       = useState('u_000042')
+  const [recs,         setRecs]         = useState(null)
+  const [loading,      setLoading]      = useState(false)
+  const [error,        setError]        = useState(null)
+  const [watchingIdx,  setWatchingIdx]  = useState(null)
+  const [displayCount, setDisplayCount] = useState(PAGE_SIZE)
+  const [eventLog,     setEventLog]     = useState([])
 
-  const fetchRecs = async () => {
+  const playerRef   = useRef(null)
+  const watchTimer  = useRef(null)
+  const sentinelRef = useRef(null)
+
+  // ── fetch ──────────────────────────────────────────────────────────────────
+  const fetchRecs = useCallback(async (uid) => {
     setLoading(true)
     setError(null)
     try {
-      const requestId = crypto.randomUUID()
       const res = await fetch(`${SERVING_URL}/recommend`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ user_id: userId, request_id: requestId, n: 20 }),
+        body: JSON.stringify({ user_id: uid, request_id: crypto.randomUUID(), n: FETCH_N }),
       })
       if (!res.ok) throw new Error(`HTTP ${res.status}`)
-      const data = await res.json()
-      setRecs(data)
-      setActiveIdx(0)
+      setRecs(await res.json())
+      setDisplayCount(PAGE_SIZE)
+      setWatchingIdx(null)
     } catch (e) {
       setError(e.message)
     } finally {
       setLoading(false)
     }
-  }
+  }, [])
 
-  const logEvent = (type, data) => {
-    setEventLog((log) => [
-      { type, ts: new Date(), ...data },
-      ...log.slice(0, 49),
-    ])
-  }
+  useEffect(() => { fetchRecs(userId) }, [])
 
+  const handleGo = () => { setUserId(inputId); fetchRecs(inputId) }
+
+  // Re-fetch when returning from watch view so session changes in Redis are reflected
+  const handleBack = useCallback(() => {
+    setWatchingIdx(null)
+    fetchRecs(userId)
+  }, [userId, fetchRecs])
+
+  // Generate a random user_id from the synthetic user pool (u_000000–u_000999)
+  const handleGenerate = useCallback(() => {
+    const id = `u_${String(Math.floor(Math.random() * 1000)).padStart(6, '0')}`
+    setInputId(id)
+    setUserId(id)
+    fetchRecs(id)
+  }, [fetchRecs])
+
+  // ── infinite scroll ────────────────────────────────────────────────────────
+  // The sentinel sits just below the last rendered card. When it enters the
+  // viewport (+ 300 px lookahead), reveal the next PAGE_SIZE items from the
+  // already-fetched recs.items buffer.
+  useEffect(() => {
+    const el = sentinelRef.current
+    if (!el) return
+    const observer = new IntersectionObserver(
+      ([entry]) => {
+        if (entry.isIntersecting && recs) {
+          setDisplayCount(c => Math.min(c + PAGE_SIZE, recs.items.length))
+        }
+      },
+      { rootMargin: '300px' }
+    )
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [recs])
+
+  // ── events ─────────────────────────────────────────────────────────────────
   const sendEvent = useCallback(async (path, payload) => {
     try {
       await fetch(`${EVENT_URL}/events/${path}`, {
@@ -60,240 +100,202 @@ export default function App() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
       })
-    } catch (e) {
-      console.error('event send failed', e)
-    }
+    } catch {}
   }, [])
 
-  // Click event: emitted when user picks a candidate from the right panel
-  const handleClick = (idx) => {
-    setActiveIdx(idx)
+  const log = (type, data) =>
+    setEventLog(l => [{ type, ts: new Date(), ...data }, ...l.slice(0, 49)])
+
+  const handleSelect = (idx) => {
     if (!recs) return
+    setWatchingIdx(idx)
     const item = recs.items[idx]
-    const payload = {
-      user_id: userId,
-      request_id: recs.request_id,
-      video_id: item.video_id,
-      position: idx,
+    sendEvent('click', {
+      user_id: userId, request_id: recs.request_id,
+      video_id: item.video_id, position: idx,
       experiment_arm: recs.experiment_arm,
-    }
-    sendEvent('click', payload)
-    logEvent('click', { video_id: item.video_id, position: idx })
-    // Reset watch tracking
-    watchStateRef.current = {
-      video_id: item.video_id,
-      started_at: Date.now(),
-      accumulated: 0,
-      duration: item.duration_sec || 0,
-    }
+    })
+    log('click', { video_id: item.video_id, position: idx })
   }
 
-  // Watch heartbeat — every 10s while playing, emit a watch event with cumulative seconds
+  // ── watch heartbeat (10 s) ─────────────────────────────────────────────────
   useEffect(() => {
-    watchTimerRef.current = setInterval(() => {
-      const state = watchStateRef.current
+    watchTimer.current = setInterval(() => {
+      if (watchingIdx === null || !recs) return
+      const item   = recs.items[watchingIdx]
       const player = playerRef.current?.getInternalPlayer?.()
-      if (!player || !state.video_id) return
+      if (!player || !item) return
       try {
-        const playerState = player.getPlayerState?.()  // 1=playing
-        if (playerState !== 1) return
-        const current = player.getCurrentTime?.() || 0
-        if (!recs) return
-        const item = recs.items[activeIdx]
-        if (!item) return
-        const completion = state.duration > 0 ? Math.min(current / state.duration, 1.0) : 0
+        if (player.getPlayerState?.() !== 1) return
+        const current    = player.getCurrentTime?.() || 0
+        const completion = item.duration_sec ? Math.min(current / item.duration_sec, 1) : 0
         sendEvent('watch', {
-          user_id: userId,
-          request_id: recs.request_id,
-          video_id: item.video_id,
-          watch_seconds: current,
-          completion_pct: completion,
-          experiment_arm: recs.experiment_arm,
+          user_id: userId, request_id: recs.request_id,
+          video_id: item.video_id, watch_seconds: current,
+          completion_pct: completion, experiment_arm: recs.experiment_arm,
         })
-        logEvent('watch', {
-          video_id: item.video_id,
-          watch: current.toFixed(1),
-          pct: (completion * 100).toFixed(0) + '%',
-        })
-      } catch (e) {
-        // player not ready
-      }
+        log('watch', { video_id: item.video_id, watch: current.toFixed(1), pct: (completion * 100).toFixed(0) + '%' })
+      } catch {}
     }, 10000)
-    return () => clearInterval(watchTimerRef.current)
-  }, [recs, activeIdx, userId, sendEvent])
+    return () => clearInterval(watchTimer.current)
+  }, [recs, watchingIdx, userId, sendEvent])
 
-  const activeItem = recs?.items?.[activeIdx]
-
-  return (
-    <div className="app">
-      {/* LEFT PANEL — controls + timing */}
-      <div className="panel">
-        <div className="panel-header">vidrec</div>
-        <div className="panel-sub">recommendation pipeline · debug</div>
-
-        <label>user_id</label>
+  // ── navbar ─────────────────────────────────────────────────────────────────
+  const t = recs?.timing_ms
+  const nav = (
+    <nav className="navbar">
+      <span
+        className="logo"
+        onClick={watchingIdx !== null ? handleBack : undefined}
+        style={{ cursor: watchingIdx !== null ? 'pointer' : 'default' }}
+      >
+        iTube
+      </span>
+      <div className="nav-search">
         <input
           type="text"
-          value={userId}
-          onChange={(e) => setUserId(e.target.value)}
-          placeholder="u_000042"
+          value={inputId}
+          placeholder="user_id"
+          onChange={e => setInputId(e.target.value)}
+          onKeyDown={e => e.key === 'Enter' && handleGo()}
         />
-
-        <button onClick={fetchRecs} disabled={loading}>
-          {loading ? 'fetching...' : 'fetch recommendations'}
+        <button className="nav-btn" onClick={handleGenerate} disabled={loading}>
+          {loading ? '…' : 'Generate'}
         </button>
-
-        {error && <div style={{ color: 'var(--warn)', marginTop: 12, fontSize: 11 }}>error: {error}</div>}
-
-        <div className="section-divider" />
-
-        <div style={{ fontSize: 11, color: 'var(--text-dim)', textTransform: 'uppercase', letterSpacing: '0.08em', marginBottom: 12 }}>
-          stage timings
-        </div>
-        {recs ? (
-          <div className="timing-grid">
-            <span className="label">retrieval (FAISS)</span>
-            <span className="value">{fmtMs(recs.timing_ms?.retrieval_ms)}</span>
-            <span className="label">L1 (distill MLP)</span>
-            <span className="value">{fmtMs(recs.timing_ms?.l1_ms)}</span>
-            <span className="label">L2 (DLRM+PLE)</span>
-            <span className="value">{fmtMs(recs.timing_ms?.l2_ms)}</span>
-            <span className="label">total</span>
-            <span className="value">
-              {fmtMs(
-                (recs.timing_ms?.retrieval_ms || 0) +
-                (recs.timing_ms?.l1_ms || 0) +
-                (recs.timing_ms?.l2_ms || 0)
-              )}
-            </span>
-          </div>
-        ) : (
-          <div style={{ color: 'var(--text-faint)', fontSize: 11 }}>no request yet</div>
-        )}
-
-        {recs && (
-          <>
-            <div className="section-divider" />
-            <div style={{ fontSize: 11, color: 'var(--text-dim)', textTransform: 'uppercase', letterSpacing: '0.08em', marginBottom: 12 }}>
-              experiment
-            </div>
-            <div className="kv">
-              <span className="k">request_id</span>
-              <span className="v">{recs.request_id?.slice(0, 13)}…</span>
-              <span className="k">arm</span>
-              <span className="v">
-                <span className={`arm-badge ${recs.experiment_arm}`}>{recs.experiment_arm}</span>
-              </span>
-              <span className="k">funnel</span>
-              <span className="v">1000 → 200 → 20</span>
-            </div>
-          </>
-        )}
-
-        {eventLog.length > 0 && (
-          <>
-            <div className="section-divider" />
-            <div style={{ fontSize: 11, color: 'var(--text-dim)', textTransform: 'uppercase', letterSpacing: '0.08em', marginBottom: 8 }}>
-              event stream
-            </div>
-            <div className="event-log">
-              {eventLog.map((ev, i) => (
-                <div className="row" key={i}>
-                  <span className="ts">{ev.ts.toLocaleTimeString().slice(0, 8)}</span>
-                  <span className={`type-${ev.type}`}>{ev.type.toUpperCase()}</span>
-                  <span> {ev.video_id?.slice(0, 11)}</span>
-                  {ev.position !== undefined && <span> @{ev.position}</span>}
-                  {ev.watch && <span> {ev.watch}s</span>}
-                  {ev.pct && <span> {ev.pct}</span>}
-                </div>
-              ))}
-            </div>
-          </>
-        )}
       </div>
+      {error && <span className="nav-error">{error}</span>}
+      {t && (
+        <span className="nav-timings">
+          retrieval {fmtMs(t.retrieval_ms)} · L1 {fmtMs(t.l1_ms)} · L2 {fmtMs(t.l2_ms)}
+          {' · '}
+          <span className={`arm-pill ${recs.experiment_arm}`}>{recs.experiment_arm}</span>
+        </span>
+      )}
+    </nav>
+  )
 
-      {/* CENTER — player */}
-      <div className="panel">
-        {activeItem ? (
-          <>
-            <div className="player-wrap">
-              <YouTube
-                ref={playerRef}
-                videoId={activeItem.video_id}
-                className="yt-player"
-                opts={{
-                  width: '100%',
-                  height: '100%',
-                  playerVars: { autoplay: 0, modestbranding: 1 },
-                }}
-              />
-            </div>
-            <div className="now-playing">
-              <div className="title">{activeItem.title}</div>
-              <div className="channel">{activeItem.channel_title}</div>
-              <div className="score-pills">
-                <div className="score-pill">
-                  <span className="key">L2</span><span className="val">{fmt(activeItem.l2_score)}</span>
-                </div>
-                <div className="score-pill">
-                  <span className="key">P(click)</span><span className="val">{fmt(activeItem.p_click)}</span>
-                </div>
-                <div className="score-pill">
-                  <span className="key">E[watch_s]</span><span className="val">{fmt(activeItem.e_watch, 1)}</span>
-                </div>
-                <div className="score-pill">
-                  <span className="key">P(like)</span><span className="val">{fmt(activeItem.p_like)}</span>
-                </div>
-                <div className="score-pill">
-                  <span className="key">L1</span><span className="val">{fmt(activeItem.l1_score)}</span>
-                </div>
-                <div className="score-pill">
-                  <span className="key">retrieval</span><span className="val">{fmt(activeItem.retrieval_score)}</span>
-                </div>
-              </div>
-            </div>
-          </>
-        ) : (
-          <div className="empty-state">
-            Enter a user_id and click <em>fetch recommendations</em> to start.
-          </div>
-        )}
-      </div>
+  // ── home: video grid ───────────────────────────────────────────────────────
+  if (watchingIdx === null) {
+    const visible = recs?.items?.slice(0, displayCount) ?? []
+    const hasMore = recs && displayCount < recs.items.length
 
-      {/* RIGHT — candidate list */}
-      <div className="panel">
-        <div className="panel-header">candidates</div>
-        <div className="panel-sub">{recs?.items?.length || 0} after L2</div>
-        {recs?.items?.length ? (
-          <div className="candidate-list">
-            {recs.items.map((item, i) => (
-              <div
-                key={item.video_id}
-                className={`candidate ${i === activeIdx ? 'active' : ''}`}
-                onClick={() => handleClick(i)}
-              >
-                <div className="rank">{String(i).padStart(2, '0')}</div>
+    return (
+      <div className="app">
+        {nav}
+        {loading && <div className="progress-bar" />}
+        <div className="home-grid">
+          {visible.map((item, i) => (
+            <div key={item.video_id} className="video-card" onClick={() => handleSelect(i)}>
+              <div className="card-thumb">
                 <img
-                  className="thumb"
                   src={`https://img.youtube.com/vi/${item.video_id}/mqdefault.jpg`}
                   alt=""
                   loading="lazy"
                 />
-                <div className="meta">
-                  <div className="title">{item.title}</div>
-                  <div className="channel">{item.channel_title}</div>
-                  <div className="scores">
-                    <span className="l2">L2 {fmt(item.l2_score)}</span>
-                    <span>p_c {fmt(item.p_click)}</span>
-                    <span>w {fmt(item.e_watch, 1)}s</span>
-                  </div>
-                </div>
+                {item.duration_sec > 0 && (
+                  <span className="duration-badge">{fmtDuration(item.duration_sec)}</span>
+                )}
               </div>
-            ))}
-          </div>
-        ) : (
-          <div className="empty-state">no candidates yet</div>
+              <div className="card-body">
+                <p className="card-title">{item.title}</p>
+                <p className="card-channel">{item.channel_title}</p>
+                <p className="card-stats">
+                  <span className="stat-hi">L2 {fmt(item.l2_score)}</span>
+                  <span>p_click {fmt(item.p_click)}</span>
+                </p>
+              </div>
+            </div>
+          ))}
+        </div>
+
+        <div ref={sentinelRef} className="scroll-sentinel" />
+
+        {hasMore && (
+          <div className="loading-more"><span className="spinner" /></div>
         )}
+      </div>
+    )
+  }
+
+  // ── watch view ─────────────────────────────────────────────────────────────
+  const active = recs.items[watchingIdx]
+  return (
+    <div className="app">
+      {nav}
+      <div className="watch-layout">
+
+        <div className="watch-main">
+          <div className="player-wrap">
+            <YouTube
+              ref={playerRef}
+              videoId={active.video_id}
+              className="yt-player"
+              opts={{ width: '100%', height: '100%', playerVars: { autoplay: 1, modestbranding: 1 } }}
+            />
+          </div>
+
+          <div className="watch-meta">
+            <h1 className="watch-title">{active.title}</h1>
+            <p  className="watch-channel">{active.channel_title}</p>
+            <div className="score-pills">
+              {[
+                ['L2',        fmt(active.l2_score)],
+                ['P(click)',  fmt(active.p_click)],
+                ['P(like)',   fmt(active.p_like)],
+                ['L1',        fmt(active.l1_score)],
+                ['retrieval', fmt(active.retrieval_score)],
+              ].map(([k, v]) => (
+                <div key={k} className="score-pill">
+                  <span className="key">{k}</span><span className="val">{v}</span>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {eventLog.length > 0 && (
+            <div className="event-log">
+              {eventLog.slice(0, 6).map((ev, i) => (
+                <div key={i} className="ev-row">
+                  <span className="ts">{ev.ts.toLocaleTimeString().slice(0, 8)}</span>
+                  <span className={`ev-type ev-${ev.type}`}>{ev.type.toUpperCase()}</span>
+                  <span className="ev-id">{ev.video_id}</span>
+                  {ev.watch && <span className="ev-extra">{ev.watch}s · {ev.pct}</span>}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        <aside className="watch-sidebar">
+          <p className="sidebar-hd">Up next</p>
+          {recs.items.map((item, i) => (
+            <div
+              key={item.video_id}
+              className={`sidebar-card${i === watchingIdx ? ' active' : ''}`}
+              onClick={() => handleSelect(i)}
+            >
+              <div className="sidebar-thumb">
+                <img
+                  src={`https://img.youtube.com/vi/${item.video_id}/mqdefault.jpg`}
+                  alt=""
+                  loading="lazy"
+                />
+                {item.duration_sec > 0 && (
+                  <span className="duration-badge">{fmtDuration(item.duration_sec)}</span>
+                )}
+              </div>
+              <div className="sidebar-info">
+                <p className="card-title">{item.title}</p>
+                <p className="card-channel">{item.channel_title}</p>
+                <p className="card-stats">
+                  <span className="stat-hi">L2 {fmt(item.l2_score)}</span>
+                  <span>p_c {fmt(item.p_click)}</span>
+                </p>
+              </div>
+            </div>
+          ))}
+        </aside>
+
       </div>
     </div>
   )

@@ -53,6 +53,8 @@ class L2Request(BaseModel):
     last_watched: str = "<NONE>"
     candidates: list[dict]                 # [{video_id, position, l1_score, ...}]
     top_k: int = CFG.l2_k
+    ctr_5min: float = 0.0                  # real-time 5-min CTR from Redis
+    session_clicks: int = 0                # clicks in current 30-min session
 
 
 @app.post("/rank")
@@ -86,8 +88,8 @@ def rank(req: L2Request):
             float(np.log1p(max(age_days, 0)) / 10.0),
             float(np.log1p(v["view_count"] or 0) / 20.0),
             float(np.log1p(v["duration_sec"] or 600) / 10.0),
-            0.0,
-            0.0,
+            float(np.log1p(req.session_clicks) / 10.0),  # replaces user_lifetime_watch_log placeholder
+            float(req.ctr_5min),                          # replaces ctr_30d placeholder
         ])
         valid.append(i)
 

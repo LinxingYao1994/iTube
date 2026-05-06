@@ -82,9 +82,28 @@ def get_last_watched(user_id: str) -> str:
     return row["video_id"] if row else "<NONE>"
 
 
+def get_realtime_features(user_id: str) -> dict:
+    """Fetch tier-1 real-time features from Redis for use in L1/L2 ranking."""
+    r = get_redis()
+    ctr_raw  = r.get(f"user:{user_id}:ctr_5min")
+    sess_raw = r.get(f"user:{user_id}:session_clicks")
+    return {
+        "ctr_5min":      float(ctr_raw)  if ctr_raw  else 0.0,
+        "session_clicks": int(sess_raw)  if sess_raw else 0,
+    }
+
+
 @app.get("/health")
 def health():
     return {"ok": True}
+
+
+@app.get("/random-user")
+def random_user():
+    with pg_cursor(dict_rows=True) as cur:
+        cur.execute("SELECT user_id FROM users ORDER BY RANDOM() LIMIT 1")
+        row = cur.fetchone()
+    return {"user_id": row["user_id"] if row else None}
 
 
 @app.post("/recommend")
@@ -116,14 +135,17 @@ async def recommend(req: RecommendationRequest):
         c["position"] = i
 
     last_watched = get_last_watched(req.user_id)
+    rt_feats     = get_realtime_features(req.user_id)
 
     # Stage 2: L1
     t0 = time.perf_counter()
     r = await http.post(f"{CFG.l1_url}/rank", json={
-        "user_id": req.user_id,
-        "last_watched": last_watched,
-        "candidates": candidates,
-        "top_k": CFG.l1_k,
+        "user_id":       req.user_id,
+        "last_watched":  last_watched,
+        "candidates":    candidates,
+        "top_k":         CFG.l1_k,
+        "ctr_5min":      rt_feats["ctr_5min"],
+        "session_clicks": rt_feats["session_clicks"],
     })
     r.raise_for_status()
     l1_out = r.json()["ranked"]
@@ -134,10 +156,12 @@ async def recommend(req: RecommendationRequest):
     # Stage 3: L2
     t0 = time.perf_counter()
     r = await http.post(f"{CFG.l2_url}/rank", json={
-        "user_id": req.user_id,
-        "last_watched": last_watched,
-        "candidates": l1_out,
-        "top_k": req.n,
+        "user_id":       req.user_id,
+        "last_watched":  last_watched,
+        "candidates":    l1_out,
+        "top_k":         req.n,
+        "ctr_5min":      rt_feats["ctr_5min"],
+        "session_clicks": rt_feats["session_clicks"],
     })
     r.raise_for_status()
     l2_out = r.json()["ranked"]
